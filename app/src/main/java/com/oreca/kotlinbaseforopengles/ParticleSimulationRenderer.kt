@@ -1645,10 +1645,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glBindVertexArray(0)
     }
 
-    // Trong FluidSimulationRenderer.kt
-
-    // Trong FluidSimulationRenderer.kt
-
     private fun updateParticles(dt: Float) {
         val attractionPoint = if (isTouching && pointers.isNotEmpty()) {
             Vec2(pointers[0].texcoordX, pointers[0].texcoordY)
@@ -1687,7 +1683,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             p.rotation += p.rotationSpeed * dt * 100f
             p.rotation %= 360f
 
-
             if (attractionPoint != null) {
                 // --- KỊCH BẢN 1: ĐANG CHẠM (Soft Tracking & Hard Kill) ---
 
@@ -1722,9 +1717,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 }
             } else {
                 // --- KỊCH BẢN 2: KHÔNG CHẠM (Trôi dạt & Tĩnh) ---
-
-                p.targetLife = 1.0f
-
                 // Áp dụng Ma sát nhẹ để hạt dừng lại sau khi tương tác
                 p.velocity.x *= friction
                 p.velocity.y *= friction
@@ -1735,12 +1727,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             p.life = p.life * 0.9f + p.targetLife * 0.1f
             p.position.x += p.velocity.x * dt
             p.position.y += p.velocity.y * dt
-
-//            // XỬ LÝ BIÊN: Tái xuất hiện ở biên đối diện (Flowing Field)
-//            if (p.position.x < 0f) p.position.x += 1f
-//            if (p.position.x > 1f) p.position.x -= 1f
-//            if (p.position.y < 0f) p.position.y += 1f
-//            if (p.position.y > 1f) p.position.y -= 1f
         }
     }
 
