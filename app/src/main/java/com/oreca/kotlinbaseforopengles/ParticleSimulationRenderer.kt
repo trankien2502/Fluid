@@ -116,9 +116,9 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             // Azure/Bright Cyan (00, BF, FF)
             Color(0x00 / 255.0f, 0xBF / 255.0f, 0xFF / 255.0f)
         ),
-        particleSize = 0.015f,
-        maxParticles = 5000,
-        spawnRate = 2000,
+        particleSize = 0.01f,
+        maxParticles = 1800,
+        spawnRate = 600,
         attractionForce = 1.0f
     )
 
@@ -1569,7 +1569,9 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         var rotation: Float = Random.nextFloat() * 360f,
         // ⭐ MỚI: Tốc độ xoay
         var rotationSpeed: Float = Random.nextFloat() * 2f + 0.5f,
-        var stretchFactor: Float = 1.0f
+        var stretchFactor: Float = 1.0f,
+        var lifeTime: Float = 3.0f,      // ⭐ MỚI/CẬP NHẬT: Thời gian sống còn lại (giây)
+        var maxLifeTime: Float           // ⭐ MỚI/CẬP NHẬT: Thời gian sống tối đa (giây)
     )
     // Trong initShaders() hoặc onSurfaceCreated()
 
@@ -1645,6 +1647,8 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
     // Trong FluidSimulationRenderer.kt
 
+    // Trong FluidSimulationRenderer.kt
+
     private fun updateParticles(dt: Float) {
         val attractionPoint = if (isTouching && pointers.isNotEmpty()) {
             Vec2(pointers[0].texcoordX, pointers[0].texcoordY)
@@ -1652,63 +1656,79 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             null
         }
 
-        val waveFrequency = 15.0f
-        val waveAmplitude = 0.01f
-        val maxStretch = 3.0f
+        val friction = 0.75f //ma sát
+        val killRadius = config.particleSize * 1.0f
+        val springConstant = 80.0f // Độ cứng của "lò xo" (Kiểm soát lực hút)
+        val dampingFactor = 10.0f   // Hệ số ma sát đuổi theo (Kiểm soát overshoot)
+        val mass = 0.5f            // Khối lượng của hạt (giả định)
 
         for (i in particles.size - 1 downTo 0) {
             val p = particles[i]
 
+            // =======================================================
+            // ⭐ LOGIC THỜI GIAN SỐNG (Fade Out & Hard Kill) ⭐
+            // =======================================================
+
+            // 1. Giảm bộ đếm thời gian chính xác
+            p.lifeTime -= dt
+
+            // 2. Cập nhật giá trị Life cho hiệu ứng mờ dần (Fade Out)
+            val normalizedLife = p.lifeTime / p.maxLifeTime
+            // Nội suy mượt mà: p.life sẽ giảm dần từ 1.0 về 0.0, dùng cho shader
+            p.life = p.life * 0.9f + normalizedLife * 0.1f
+
+            // 3. HARD KILL DỰA TRÊN THỜI GIAN
+            if (p.lifeTime <= 0f) {
+                particles.removeAt(i)
+                continue // Chuyển sang hạt tiếp theo
+            }
+
+            // (Logic rotation)
             p.rotation += p.rotationSpeed * dt * 100f
             p.rotation %= 360f
 
-            var currentVelocityMagnitude = 0f
 
             if (attractionPoint != null) {
-                // --- KỊCH BẢN 1: ĐANG CHẠM (Hút & Kéo dài) ---
+                // --- KỊCH BẢN 1: ĐANG CHẠM (Soft Tracking & Hard Kill) ---
 
                 val directionX = attractionPoint.x - p.position.x
                 val directionY = attractionPoint.y - p.position.y
                 val distSq = directionX * directionX + directionY * directionY
                 val dist = sqrt(distSq)
 
-                // ⭐ KHÔNG HARD KILL ⭐ (Hạt không bị xóa)
-
-                // Áp dụng lực hút mạnh
-                if (dist > 0.0001f) {
-                    // Tăng cường độ lực hút
-                    val force = config.attractionForce * 30.0f * dt / dist
-                    p.velocity.x += directionX * force
-                    p.velocity.y += directionY * force
+                // 1. HARD KILL DỰA TRÊN KHOẢNG CÁCH (Logic hố đen)
+                if (dist < killRadius) {
+                    particles.removeAt(i)
+                    continue
                 }
-                p.targetLife = 1.0f
-                currentVelocityMagnitude =
-                    sqrt(p.velocity.x * p.velocity.x + p.velocity.y * p.velocity.y)
 
-                // ⭐ TÍNH TOÁN STRETCH FACTOR DỰA TRÊN VẬN TỐC ⭐
-                val normalizedSpeed = min(currentVelocityMagnitude / 0.5f, 1.0f)
-                p.stretchFactor = 1.0f + (maxStretch - 1.0f) * normalizedSpeed
+                // 2. Tính toán Lực Lò xo Giảm chấn (Soft Tracking)
+                if (dist > killRadius) {
+                    // a. Lực Lò Xo (Spring Force): F_s = k * distance
+                    val springForceMagnitude = springConstant * dist * dt
+                    val springForceX = (directionX / dist) * springForceMagnitude
+                    val springForceY = (directionY / dist) * springForceMagnitude
 
+                    // b. Lực Cản/Ma sát (Damping Force): F_d = -b * velocity
+                    val dampingForceX = -dampingFactor * p.velocity.x * dt
+                    val dampingForceY = -dampingFactor * p.velocity.y * dt
+
+                    // c. Tổng lực và Cập nhật vận tốc
+                    val totalForceX = springForceX + dampingForceX
+                    val totalForceY = springForceY + dampingForceY
+
+                    p.velocity.x += totalForceX / mass
+                    p.velocity.y += totalForceY / mass
+                }
             } else {
-                // --- KỊCH BẢN 2: KHÔNG CHẠM (Chuyển động Ziczac Sóng) ---
+                // --- KỊCH BẢN 2: KHÔNG CHẠM (Trôi dạt & Tĩnh) ---
 
                 p.targetLife = 1.0f
-                p.stretchFactor = 1.0f // Không kéo dài
 
-                // 1. Áp dụng Ma sát nhẹ để kiểm soát tốc độ
-                p.velocity.x *= 0.999f
-                p.velocity.y *= 0.999f
+                // Áp dụng Ma sát nhẹ để hạt dừng lại sau khi tương tác
+                p.velocity.x *= friction
+                p.velocity.y *= friction
 
-                // 2. Thêm Chuyển động Sóng (Ziczac) Vuông góc với dòng chảy
-                val baseAngle = kotlin.math.atan2(p.velocity.y, p.velocity.x)
-                val perpendicularAngle = baseAngle + Math.PI.toFloat() / 2.0f
-
-                val waveOffset = (p.position.x * 10.0f + totalTime * waveFrequency)
-                val waveMagnitude = kotlin.math.sin(waveOffset) * waveAmplitude * dt * 10.0f
-
-                // Áp dụng lực Ziczac (Vuông góc)
-                p.velocity.x += kotlin.math.cos(perpendicularAngle) * waveMagnitude
-                p.velocity.y += kotlin.math.sin(perpendicularAngle) * waveMagnitude
             }
 
             // Cập nhật Life và Vị trí
@@ -1716,17 +1736,11 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             p.position.x += p.velocity.x * dt
             p.position.y += p.velocity.y * dt
 
-            // ⭐ XỬ LÝ BIÊN: Tái xuất hiện ở biên đối diện (Flowing Field) ⭐
-            // Giữ nguyên Flowing Field để tạo hiệu ứng dòng chảy liên tục
+//            // XỬ LÝ BIÊN: Tái xuất hiện ở biên đối diện (Flowing Field)
 //            if (p.position.x < 0f) p.position.x += 1f
 //            if (p.position.x > 1f) p.position.x -= 1f
 //            if (p.position.y < 0f) p.position.y += 1f
 //            if (p.position.y > 1f) p.position.y -= 1f
-
-            // Bỏ qua xóa hạt mềm (hạt không biến mất)
-            if (p.life <= 0.01f && p.targetLife < 0.1f) {
-                particles.removeAt(i)
-            }
         }
     }
 
@@ -1777,7 +1791,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glDisable(GLES32.GL_BLEND)
     }
 
-    // Trong FluidSimulationRenderer.kt
 
     private fun spawnParticles(dt: Float) {
         particleTimer += dt
@@ -1785,34 +1798,32 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
         if (targetSpawnCount > 0 && particles.size < config.maxParticles) {
             val actualSpawnCount = min(targetSpawnCount, config.maxParticles - particles.size)
-
+            val minSize = config.particleSize / 6.0f
+            val sizeRange = config.particleSize - minSize
             repeat(actualSpawnCount) {
                 val selectedColor = config.colorList[Random.nextInt(config.colorList.size)]
 
+                // Vị trí Ngẫu nhiên toàn màn hình
                 val initialPos = Vec2(Random.nextFloat(), Random.nextFloat())
 
-                // ⭐ PHÂN VÙNG CHUYỂN ĐỘNG ZICZAC THEO CHIỀU DỌC (X) ⭐
-                val baseSpeed = 0.05f
-                val baseVx = Random.nextFloat() * 0.005f - 0.0025f
-                var baseVy: Float
+                // Vận tốc ban đầu Ngẫu nhiên và NHỎ (Trôi nhẹ)
+                val randomSpeed = 0.01f
+                val randomVx = Random.nextFloat() * 2 * randomSpeed - randomSpeed
+                val randomVy = Random.nextFloat() * 2 * randomSpeed - randomSpeed
 
-                // Chia làm 4 phần: [0, 0.25), [0.25, 0.5), [0.5, 0.75), [0.75, 1.0]
-                if (initialPos.y < 0.25f || (initialPos.y >= 0.5f && initialPos.y < 0.75f)) {
-                    // Phần 1 & 3: Di chuyển xuống dưới
-                    baseVy = -baseSpeed
-                } else {
-                    // Phần 2 & 4: Di chuyển lên trên
-                    baseVy = baseSpeed
-                }
-                baseVy += Random.nextFloat() * 0.01f - 0.005f
+                // ⭐ TÍNH KÍCH THƯỚC NGẪU NHIÊN ⭐
+                val randomSize = minSize + Random.nextFloat() * sizeRange
 
                 val newParticle = Particle(
                     position = initialPos,
-                    velocity = Vec2(baseVx, baseVy),
+                    velocity = Vec2(randomVx, randomVy),
                     life = 1.0f,
                     targetLife = 1.0f,
-                    size = config.particleSize,
-                    color = selectedColor
+                    size = randomSize,
+                    color = selectedColor,
+                    lifeTime = 3f,
+                    maxLifeTime = 3f
+                    // KHÔNG CÓ stretchFactor ở đây (hoặc mặc định là 1.0f)
                 )
                 particles.add(newParticle)
             }
@@ -1820,6 +1831,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             particleTimer -= (actualSpawnCount.toFloat() / config.spawnRate)
         }
 
+        // Logic xóa hạt cũ (Giữ nguyên)
         if (particles.size > config.maxParticles) {
             val excess = particles.size - config.maxParticles
             repeat(excess) {
