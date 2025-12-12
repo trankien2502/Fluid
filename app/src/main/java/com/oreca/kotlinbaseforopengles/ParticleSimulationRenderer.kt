@@ -12,6 +12,7 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
@@ -1653,18 +1654,13 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         }
 
         val friction = 0.75f //ma sát
-        val killRadius = config.particleSize * 1.0f
-        val springConstant = 80.0f // Độ cứng của "lò xo" (Kiểm soát lực hút)
-        val dampingFactor = 10.0f   // Hệ số ma sát đuổi theo (Kiểm soát overshoot)
+        val killRadius = config.particleSize * 1.0f //roi vao vung nay sẽ bị kill
+        val dampingFactor = 15.0f   // Hệ số ma sát đuổi theo (Kiểm soát overshoot)
         val mass = 0.5f            // Khối lượng của hạt (giả định)
-
+        val attractionStrength = 1.0f // he so luc keo
+        val MIN_DIST_SQ = killRadius * killRadius // ngưỡng tính toán lực kéo, nhỏ hơn thì ko tính toán
         for (i in particles.size - 1 downTo 0) {
             val p = particles[i]
-
-            // =======================================================
-            // ⭐ LOGIC THỜI GIAN SỐNG (Fade Out & Hard Kill) ⭐
-            // =======================================================
-
             // 1. Giảm bộ đếm thời gian chính xác
             p.lifeTime -= dt
 
@@ -1697,20 +1693,25 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     continue
                 }
 
-                // 2. Tính toán Lực Lò xo Giảm chấn (Soft Tracking)
+                // 2. Tính toán Lực
                 if (dist > killRadius) {
-                    // a. Lực Lò Xo (Spring Force): F_s = k * distance
-                    val springForceMagnitude = springConstant * dist * dt
-                    val springForceX = (directionX / dist) * springForceMagnitude
-                    val springForceY = (directionY / dist) * springForceMagnitude
+                    // F_attraction = k / r^2: Mạnh hơn khi gần
+                    val clampedDistSq = max(distSq, MIN_DIST_SQ)
 
-                    // b. Lực Cản/Ma sát (Damping Force): F_d = -b * velocity
+                    // Lực hút Tăng cường
+                    val attractionAccelerationMagnitude = attractionStrength * dt / clampedDistSq
+
+                    val attractionForceX = directionX * attractionAccelerationMagnitude
+                    val attractionForceY = directionY * attractionAccelerationMagnitude
+
+
+                    // Lực Cản/Ma sát Tương đối (Damping Force)
                     val dampingForceX = -dampingFactor * p.velocity.x * dt
                     val dampingForceY = -dampingFactor * p.velocity.y * dt
 
-                    // c. Tổng lực và Cập nhật vận tốc
-                    val totalForceX = springForceX + dampingForceX
-                    val totalForceY = springForceY + dampingForceY
+                    // Tổng lực và Cập nhật vận tốc
+                    val totalForceX = attractionForceX + dampingForceX
+                    val totalForceY = attractionForceY + dampingForceY
 
                     p.velocity.x += totalForceX / mass
                     p.velocity.y += totalForceY / mass
