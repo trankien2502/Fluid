@@ -25,11 +25,15 @@ class MainActivity : AppCompatActivity() {
         val supportsEs32 = configurationInfo.reqGlEsVersion >= 0x30002
 
         if (supportsEs32) {
-            binding.myGLSurfaceView.setEGLContextClientVersion(3)
-            binding.myGLSurfaceView.setRenderer(MyBaseRenderer(this@MainActivity))
+//            binding.myGLSurfaceView.setEGLContextClientVersion(3)
+//            binding.myGLSurfaceView.setRenderer(MyBaseRenderer(this@MainActivity))
             rendererSet = true
         } else {
-            Toast.makeText(this@MainActivity, "This device doesn't support OpenGL ES 3.2", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this@MainActivity,
+                "This device doesn't support OpenGL ES 3.2",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
     }
@@ -45,6 +49,13 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         if (rendererSet) {
             binding.myGLSurfaceView.onPause()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (rendererSet) {
+            binding.myGLSurfaceView.cleanup()
         }
     }
 }
