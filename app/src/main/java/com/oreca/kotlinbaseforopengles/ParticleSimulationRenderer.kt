@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.opengl.GLES32
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
+import android.util.Log
 import android.view.MotionEvent
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -117,7 +118,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             // Azure/Bright Cyan (00, BF, FF)
             Color(0x00 / 255.0f, 0xBF / 255.0f, 0xFF / 255.0f)
         ),
-        particleSize = 0.01f,
+        particleSize = 0.012f,
         maxParticles = 1800,
         spawnRate = 600,
         attractionForce = 1.0f
@@ -230,25 +231,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     override fun onDrawFrame(gl: GL10?) {
         val dt = calcDeltaTime()
         totalTime += dt
-        updateColors(dt)
-        applyInputs()
-
-//        if (config.autoSplat && !isTouching) {
-//            autoSplatTimer += dt
-//
-//            if (autoSplatTimer >= config.autoSplatFrequency) {
-//                autoSplatTimer = 0f
-//                splatStack.add(Random.nextInt(2) + 1)
-//            }
-//        } else if (isTouching) {
-//            autoSplatTimer = 0f
-//        }
-//        if (!config.paused) {
-//            step(dt)
-//        }
-//
-//        render()
-
 
         spawnParticles(dt)
         updateParticles(dt)
@@ -1288,33 +1270,42 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
     // Touch handling
     fun handleTouchEvent(event: MotionEvent): Boolean {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                isTouching = true
-                val index = event.actionIndex
-                val pointer =
-                    if (pointers.size > index) pointers[index] else Pointer().also { pointers.add(it) }
-                updatePointerDown(
-                    pointer, event.getPointerId(index), event.getX(index), event.getY(index)
-                )
-            }
+        synchronized(pointers) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    isTouching = true
+                    val index = event.actionIndex
+                    val pointer =
+                        if (pointers.size > index) pointers[index] else Pointer().also {
+                            pointers.add(
+                                it
+                            )
+                        }
+                    updatePointerDown(
+                        pointer, event.getPointerId(index), event.getX(index), event.getY(index)
+                    )
+                }
 
-            MotionEvent.ACTION_MOVE -> {
-                for (i in 0 until event.pointerCount) {
-                    if (i < pointers.size) {
-                        updatePointerMove(pointers[i], event.getX(i), event.getY(i))
+                MotionEvent.ACTION_MOVE -> {
+                    for (i in 0 until event.pointerCount) {
+                        val pointerId = event.getPointerId(i)
+                        val pointer = pointers.find { it.id == pointerId }
+
+                        if (pointer != null) {
+                            updatePointerMove(pointer, event.getX(i), event.getY(i))
+                            Log.d("kientt_","x: ${event.getX(i)} , y: ${event.getY(i)}")
+                        }
                     }
                 }
-            }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
-                val index = event.actionIndex
-                if (index < pointers.size) {
-                    pointers[index].down = false
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val index = event.actionIndex
+                    val pointerId = event.getPointerId(index)
+                    pointers.removeAll { it.id == pointerId } // Xóa khỏi danh sách
                 }
             }
+            isTouching = pointers.isNotEmpty()
         }
-        isTouching = pointers.any { it.down }
         return true
     }
 
@@ -1647,18 +1638,27 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     }
 
     private fun updateParticles(dt: Float) {
-        val attractionPoint = if (isTouching && pointers.isNotEmpty()) {
-            Vec2(pointers[0].texcoordX, pointers[0].texcoordY)
-        } else {
-            null
+        val activePointersCopy = synchronized(pointers) {
+            // Tạo một bản sao bất biến (immutable copy) để làm việc
+            // Đồng thời kiểm tra isTouching tại thời điểm này
+            if (isTouching && pointers.isNotEmpty()) {
+                pointers.toList() // Tạo bản sao an toàn
+            } else {
+                emptyList()
+            }
         }
 
         val friction = 0.75f //ma sát
         val killRadius = config.particleSize * 1.0f //roi vao vung nay sẽ bị kill
         val dampingFactor = 15.0f   // Hệ số ma sát đuổi theo (Kiểm soát overshoot)
         val mass = 0.5f            // Khối lượng của hạt (giả định)
-        val attractionStrength = 1.0f // he so luc keo
-        val MIN_DIST_SQ = killRadius * killRadius // ngưỡng tính toán lực kéo, nhỏ hơn thì ko tính toán
+        val attractionStrength = 1.2f // he so luc keo
+        val MIN_DIST_SQ =
+            killRadius * killRadius // ngưỡng tính toán lực kéo, nhỏ hơn thì ko tính toán
+
+        // Nếu không có điểm chạm nào, logic sẽ trở về KỊCH BẢN 2 (Trôi dạt)
+        val isMultiTouching = activePointersCopy.isNotEmpty()
+
         for (i in particles.size - 1 downTo 0) {
             val p = particles[i]
             // 1. Giảm bộ đếm thời gian chính xác
@@ -1674,18 +1674,43 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 particles.removeAt(i)
                 continue // Chuyển sang hạt tiếp theo
             }
-
             // (Logic rotation)
             p.rotation += p.rotationSpeed * dt * 100f
             p.rotation %= 360f
 
+            // =======================================================
+            // ⭐ BƯỚC 1: XÁC ĐỊNH ĐIỂM CHẠM GẦN NHẤT ⭐
+            // =======================================================
+            var closestAttractionPoint: Vec2? = null
+            var minDistSq = Float.MAX_VALUE
+            var finalDirectionX = 0f
+            var finalDirectionY = 0f
+
+            if (isMultiTouching) {
+                for (ptr in activePointersCopy) {
+                    // Tọa độ của điểm chạm hiện tại
+                    val ptrPos = Vec2(ptr.texcoordX, ptr.texcoordY)
+
+                    val directionX = ptrPos.x - p.position.x
+                    val directionY = ptrPos.y - p.position.y
+                    val currentDistSq = directionX * directionX + directionY * directionY
+                    val currentDist = sqrt(currentDistSq)
+                    // Nếu điểm chạm này gần hơn điểm gần nhất đã tìm thấy
+                    if (currentDist < minDistSq) {
+                        minDistSq = currentDistSq
+                        closestAttractionPoint = ptrPos
+                        finalDirectionX = directionX // Lưu hướng của điểm gần nhất
+                        finalDirectionY = directionY // Lưu hướng của điểm gần nhất
+                    }
+                }
+            }
+            // Sử dụng điểm gần nhất để áp dụng lực
+            val attractionPoint = closestAttractionPoint
+            val distSq = minDistSq
+            val dist = sqrt(minDistSq)
+
             if (attractionPoint != null) {
                 // --- KỊCH BẢN 1: ĐANG CHẠM (Soft Tracking & Hard Kill) ---
-
-                val directionX = attractionPoint.x - p.position.x
-                val directionY = attractionPoint.y - p.position.y
-                val distSq = directionX * directionX + directionY * directionY
-                val dist = sqrt(distSq)
 
                 // 1. HARD KILL DỰA TRÊN KHOẢNG CÁCH (Logic hố đen)
                 if (dist < killRadius) {
@@ -1701,8 +1726,8 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     // Lực hút Tăng cường
                     val attractionAccelerationMagnitude = attractionStrength * dt / clampedDistSq
 
-                    val attractionForceX = directionX * attractionAccelerationMagnitude
-                    val attractionForceY = directionY * attractionAccelerationMagnitude
+                    val attractionForceX = finalDirectionX * attractionAccelerationMagnitude
+                    val attractionForceY = finalDirectionY * attractionAccelerationMagnitude
 
 
                     // Lực Cản/Ma sát Tương đối (Damping Force)
