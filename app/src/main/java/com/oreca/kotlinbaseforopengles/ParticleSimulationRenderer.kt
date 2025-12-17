@@ -17,9 +17,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
+
 private const val FLOATS_PER_PARTICLE = 16
 private const val MAX_TOUCH_POINTS = 10
 private const val PARTICLE_SIZE_BYTES = FLOATS_PER_PARTICLE * 4 // 64 bytes
+
 class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.Renderer {
 
     // Configuration
@@ -33,6 +35,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         maxParticles = 1800,
         attractionForce = 1.0f
     )
+
     // --- GPU States (Compute & Rendering) ---
     private var computeProgramWrapper: ComputeProgram? = null
     private var particlesProgram: ShaderProgram? = null // Shader để vẽ hạt
@@ -133,6 +136,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glBindVertexArray(0)
         GLES32.glBindBuffer(GLES32.GL_ARRAY_BUFFER, 0)
     }
+
     // --- KHỞI TẠO SHADERS ---
     private fun initShaders() {
         // --- VERTEX SHADER cho Hạt (Đã chỉnh sửa) ---
@@ -200,7 +204,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             }
         """.trimIndent()
 
-        // ⭐ FRAGMENT SHADER cho Hạt (Sử dụng vColor) --- Giữ nguyên
+        // ⭐ FRAGMENT SHADER cho Hạt (Sử dụng vColor)
         val particleFragmentShader = """
             #version 320 es
             precision mediump float;
@@ -252,39 +256,38 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             layout(std430, binding = 1) writeonly buffer OutputBuffer {
                 Particle particlesOut[];
             };
-            // ⭐ KHAI BÁO UNIFORMS MULTI-TOUCH MỚI ⭐
+            
+            // ⭐ UNIFORMS ĐA CHẠM MỚI ⭐
             uniform int uActiveTouchCount;
-            // vec3: .xy = position, .z = active (1.0 hoặc 0.0)
+            // vec3: .xy = position, .z = active (mặc định 1.0f khi truyền)
             uniform vec3 uTouchPoints[10];
             uniform float uTimeStep;
-            uniform vec2 uTouchPos;
+            // ⭐ BỎ: uniform vec2 uTouchPos; ⭐
             uniform float uNumParticles;
             uniform float uAttractionForce;
             uniform float uKillRadius;
             uniform float uDampingFactor;
             uniform float uFriction;
             uniform float uMass;
-
+        
             void main() {
                 uint index = gl_GlobalInvocationID.x;
-
+        
                 if (index >= uint(uNumParticles)) {
                     return;
                 }
-
+        
                 Particle pIn = particlesIn[index];
                 Particle pOut = pIn; 
-
+        
                 // Extract values
                 vec2 pos = pIn.slot0.xy;
                 vec2 vel = pIn.slot0.zw;
                 float life = pIn.slot2.x;
                 float maxLifeTime = pIn.slot2.z;
                 float currentLifeTime = pIn.slot2.w;
-                float rotation = pIn.slot3.x;
-                float rotationSpeed = pIn.slot3.y;
-
-                // 1. Cập nhật Life Time và Life Normalized
+        
+                 // 1. Cập nhật Life Time và Life Normalized
                 currentLifeTime -= uTimeStep;
                 float normalizedLife = currentLifeTime / maxLifeTime;
                 
@@ -299,24 +302,29 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     return; 
                 }
                 
-                // Cập nhật Life Normalized (sẽ dùng trong Fragment Shader)
+                // Cập nhật Life Normalized
                 life = life * 0.9 + normalizedLife * 0.1; 
-
-                // 2. TÍNH TOÁN LỰC
+                
+                // 2. TÍNH TOÁN LỰC (Đa Chạm)
                 vec2 force = vec2(0.0);
                 float killRadius = uKillRadius;
                 float MIN_DIST_SQ = killRadius * killRadius;
-                bool wasKilled = false; // Cờ để kiểm tra nếu hạt bị "kill" (reset)
                 
-                // Tính toán lực chạm
-                if (uTouchPos.x >= 0.0 && uTouchPos.x <= 1.0) {
-                    vec2 dir = uTouchPos - pos;
+                // Cờ kiểm tra nếu có bất kỳ điểm chạm nào ở gần
+                bool isNearAnyTouch = false;
+        
+                // ⭐ Vòng lặp qua các điểm chạm hoạt động ⭐
+                for (int i = 0; i < uActiveTouchCount; ++i) {
+                    vec2 touchPos = uTouchPoints[i].xy;
+                    // vec2 touchActive = uTouchPoints[i].zw; // Không cần kiểm tra .z nếu chỉ truyền active points
+        
+                    vec2 dir = touchPos - pos;
                     float distSq = dot(dir, dir);
                     float dist = sqrt(distSq);
-
-                    // HARD KILL DỰA TRÊN KHOẢNG CÁCH (Reset/Respawn)
+        
+                    // HARD KILL DỰA TRÊN KHOẢNG CÁCH
                     if (dist < killRadius) {
-                        // Reset vị trí và vận tốc (thay cho logic xóa)
+                        // Reset/Respawn
                         pOut.slot0.xy = vec2(fract(sin(float(index) * 123.456) * 43758.5453), fract(sin(float(index) * 789.012) * 54321.1234));
                         pOut.slot0.zw = vec2(0.0);
                         pOut.slot2.x = 1.0;
@@ -324,36 +332,45 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                         particlesOut[index] = pOut;
                         return;
                     }
-
+        
+                    // Tính toán Lực Hút/Đẩy (nếu ở ngoài killRadius)
                     if (dist > killRadius) {
+                        isNearAnyTouch = true;
                         float clampedDistSq = max(distSq, MIN_DIST_SQ);
-
+                        
                         // Lực hút Tăng cường (F=k/r^2)
                         float attractionAccelerationMagnitude = uAttractionForce * uTimeStep / clampedDistSq;
                         force += normalize(dir) * attractionAccelerationMagnitude;
-
-                        // Lực Cản/Ma sát Tương đối
-                        force -= uDampingFactor * vel * uTimeStep;
                     }
+                }
+                
+                // Lực Cản/Ma sát (Áp dụng nếu đang tương tác hoặc không)
+                if (isNearAnyTouch) {
+                    // Lực Cản/Ma sát Tương đối
+                    force -= uDampingFactor * vel * uTimeStep;
                 } else {
                     // KHÔNG CHẠM: Áp dụng Ma sát trôi dạt
                     vel *= uFriction; 
                 }
-
+        
                 // 3. CẬP NHẬT VẬN TỐC (Euler Integration)
                 vel += force / uMass;
                 
+                // ... (Phần còn lại của Compute Shader giữ nguyên) ...
+                
                 // 4. CẬP NHẬT VỊ TRÍ
                 pos += vel * uTimeStep;
-
+        
                 // 5. KIỂM TRA BIÊN (Boundary Check)
-//                if (pos.x < 0.0 || pos.x > 1.0) { vel.x *= -0.9; pos.x = clamp(pos.x, 0.0, 1.0); }
-//                if (pos.y < 0.0 || pos.y > 1.0) { vel.y *= -0.9; pos.y = clamp(pos.y, 0.0, 1.0); }
+                // (Giữ nguyên logic cũ hoặc loại bỏ, tùy thuộc vào hiệu ứng mong muốn)
+                // Note: Nếu không có boundary check, hạt sẽ bay ra khỏi màn hình
                 
                 // 6. Cập nhật Rotation
+                float rotation = pIn.slot3.x;
+                float rotationSpeed = pIn.slot3.y;
                 rotation += rotationSpeed * uTimeStep * 100.0;
                 rotation = mod(rotation, 360.0);
-
+        
                 // Ghi kết quả vào Output Buffer
                 pOut.slot0.xy = pos;
                 pOut.slot0.zw = vel;
@@ -538,6 +555,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glBindVertexArray(0)
         GLES32.glBindBuffer(GLES32.GL_ARRAY_BUFFER, 0)
     }
+
     inner class ShaderProgram(vertexShaderSource: String, fragmentShaderSource: String) {
         val program: Int
         private val uniforms = mutableMapOf<String, Int>()
@@ -591,13 +609,15 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             GLES32.glUniform1i(getUniformLocation(name), unit)
         }
     }
+
     // Thêm class này vào bên trong hoặc bên cạnh class ShaderProgram
     inner class ComputeProgram(computeShaderSource: String) {
         var program: Int = 0
         private val uniforms = mutableMapOf<String, Int>()
 
         init {
-            val computeShader = ShaderUtils.compileShader(GLES32.GL_COMPUTE_SHADER, computeShaderSource)
+            val computeShader =
+                ShaderUtils.compileShader(GLES32.GL_COMPUTE_SHADER, computeShaderSource)
             if (computeShader == 0) {
                 program = 0
                 Log.e("GLES", "Compute Shader compilation failed.")
@@ -609,7 +629,10 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 val linkStatus = IntArray(1)
                 GLES32.glGetProgramiv(program, GLES32.GL_LINK_STATUS, linkStatus, 0)
                 if (linkStatus[0] == 0) {
-                    Log.e("GLES", "Compute Program Linking Failed: ${GLES32.glGetProgramInfoLog(program)}")
+                    Log.e(
+                        "GLES",
+                        "Compute Program Linking Failed: ${GLES32.glGetProgramInfoLog(program)}"
+                    )
                     GLES32.glDeleteProgram(program)
                     program = 0
                 }
@@ -628,6 +651,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             return uniforms[name] ?: -1
         }
     }
+
     fun cleanup() {
 
         // Xóa Programs và Quad
@@ -651,6 +675,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         var lifeTime: Float = 3.0f,
         var maxLifeTime: Float
     )
+
     private fun dispatchComputeShader(dt: Float) {
         val program = computeProgramWrapper?.program
         if (program == null || program == 0) {
@@ -660,15 +685,69 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
         GLES32.glUseProgram(program)
 
+        // --- Cập nhật Uniforms Đa Chạm ---
+
+        val activePointers: List<Pointer>
+        synchronized(pointers) {
+            // Lấy danh sách các điểm chạm đang hoạt động
+            activePointers = pointers.toList()
+        }
+
+        // 1. Cập nhật Uniform uActiveTouchCount
+        val activeTouchCount = min(activePointers.size, MAX_TOUCH_POINTS)
+        GLES32.glUniform1i(
+            GLES32.glGetUniformLocation(program, "uActiveTouchCount"),
+            activeTouchCount
+        )
+
+        // 2. Cập nhật Uniform Array uTouchPoints
+        touchPointsBuffer.clear()
+
+        // Đóng gói dữ liệu (x, y, 1.0) cho mỗi điểm chạm hoạt động
+        for (i in 0 until activeTouchCount) {
+            val pointer = activePointers[i]
+            touchPointsBuffer.put(pointer.texcoordX)
+            touchPointsBuffer.put(pointer.texcoordY)
+            touchPointsBuffer.put(1.0f) // Dùng 1.0f để chỉ ra điểm này đang hoạt động
+        }
+
+        // Đổ đầy phần còn lại của buffer bằng (0, 0, 0) nếu cần
+        while (touchPointsBuffer.hasRemaining()) {
+            touchPointsBuffer.put(0.0f)
+        }
+        touchPointsBuffer.flip()
+
+        // Truyền mảng vec3[10]
+        val touchPointsLoc = GLES32.glGetUniformLocation(program, "uTouchPoints[0]")
+        if (touchPointsLoc != -1) {
+            GLES32.glUniform3fv(touchPointsLoc, MAX_TOUCH_POINTS, touchPointsBuffer)
+        }
+
         // 1. Thiết lập Uniforms
-        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uTimeStep"), dt) // SỬA: Dùng 'program'
-        GLES32.glUniform2f(GLES32.glGetUniformLocation(program, "uTouchPos"), lastTouchX, lastTouchY) // SỬA
-        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uNumParticles"), config.maxParticles.toFloat()) // SỬA
+        GLES32.glUniform1f(
+            GLES32.glGetUniformLocation(program, "uTimeStep"),
+            dt
+        ) // SỬA: Dùng 'program'
+//        GLES32.glUniform2f(
+//            GLES32.glGetUniformLocation(program, "uTouchPos"),
+//            lastTouchX,
+//            lastTouchY
+//        ) // SỬA
+        GLES32.glUniform1f(
+            GLES32.glGetUniformLocation(program, "uNumParticles"),
+            config.maxParticles.toFloat()
+        ) // SỬA
 
         // Các Uniforms vật lý
-        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uAttractionForce"), config.attractionForce * 2.0f) // SỬA
+        GLES32.glUniform1f(
+            GLES32.glGetUniformLocation(program, "uAttractionForce"),
+            config.attractionForce * 2.0f
+        ) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uKillRadius"), killRadius) // SỬA
-        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uDampingFactor"), dampingFactor) // SỬA
+        GLES32.glUniform1f(
+            GLES32.glGetUniformLocation(program, "uDampingFactor"),
+            dampingFactor
+        ) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uFriction"), friction) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uMass"), mass) // SỬA
 
@@ -696,6 +775,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glBindBufferBase(GLES32.GL_SHADER_STORAGE_BUFFER, 0, 0)
         GLES32.glBindBufferBase(GLES32.GL_SHADER_STORAGE_BUFFER, 1, 0)
     }
+
     private fun renderParticles(readSSBO: Int) {
         val program = particlesProgram?.program
         if (program == null || program == 0) return
@@ -771,6 +851,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glBindBuffer(GLES32.GL_ARRAY_BUFFER, 0)
         GLES32.glDisable(GLES32.GL_BLEND)
     }
+
     // Data classes
     data class Config(
         val colorList: MutableList<Color> = mutableListOf(),
@@ -780,6 +861,10 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     )
 
     data class Color(var r: Float, var g: Float, var b: Float)
+
+    private val touchPointsBuffer: FloatBuffer =
+        ByteBuffer.allocateDirect(MAX_TOUCH_POINTS * 3 * 4) // 10 points * 3 floats * 4 bytes/float
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     data class Pointer(
         var id: Int = -1,
@@ -801,6 +886,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         lastUpdateTime = now
         return dt
     }
+
     private fun generateColor(): Color {
         if (config.colorList.isNotEmpty()) {
             val index = Random.nextInt(config.colorList.size)
@@ -831,6 +917,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             else -> Color(0f, 0f, 0f)
         }
     }
+
     private fun getResolution(resolution: Int): Resolution {
         var aspectRatio = width.toFloat() / height.toFloat()
         if (aspectRatio < 1) aspectRatio = 1f / aspectRatio
@@ -844,7 +931,9 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             Resolution(min, max)
         }
     }
+
     data class Resolution(val width: Int, val height: Int)
+
     private fun createDitheringTexture(): Int {
         val size = 128
         val data = ByteArray(size * size * 3)
@@ -886,6 +975,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
         return texture
     }
+
     fun loadTexture(context: Context, resourceId: Int): Int {
         val textureHandle = IntArray(1)
         GLES32.glGenTextures(1, textureHandle, 0)
