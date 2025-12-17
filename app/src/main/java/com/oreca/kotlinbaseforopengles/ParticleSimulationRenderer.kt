@@ -67,9 +67,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     // Touch handling
     private val pointers = mutableListOf<Pointer>()
     private var isTouching = false
-    private var lastTouchX = -1f // Vị trí X chạm cuối cùng (Normalized, -1f = không chạm)
-    private var lastTouchY = -1f // Vị trí Y chạm cuối cùng (Normalized, -1f = không chạm)
-
 
     // --- Hằng số Vật lý (Dùng cho Compute Shader) ---
     private val friction = 0.9995f
@@ -332,10 +329,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 float life = pIn.slot2.x;
                 float maxLifeTime = pIn.slot2.z;
                 float currentLifeTime = pIn.slot2.w;
-        
                 
-        
-        
                  // 1. Cập nhật Life Time và Life Normalized
                 currentLifeTime -= uTimeStep;
                 float normalizedLife = currentLifeTime / maxLifeTime;
@@ -420,7 +414,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     // KHÔNG CHẠM: Áp dụng Ma sát trôi dạt
                     vel *= uFriction; 
                     // ⭐ BỔ SUNG: Giới hạn tốc độ tối đa (rất quan trọng cho hiệu ứng trôi dạt) ⭐
-                    float MAX_DRIFT_SPEED = 0.05; // Điều chỉnh giá trị này
+                    float MAX_DRIFT_SPEED = 0.08; // Điều chỉnh giá trị này
                     if (length(vel) > MAX_DRIFT_SPEED) {
                          vel = normalize(vel) * MAX_DRIFT_SPEED;
                     }
@@ -511,16 +505,6 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 }
             }
             isTouching = pointers.isNotEmpty()
-
-            // Cập nhật vị trí chạm cuối cùng (Chỉ lấy một chạm để truyền vào uniform)
-//            if (isTouching) {
-//                val pointerIndex = event.actionIndex
-//                lastTouchX = event.getX(pointerIndex) / width
-//                lastTouchY = 1f - event.getY(pointerIndex) / height // Đảo ngược tọa độ Y OpenGL
-//            } else {
-//                lastTouchX = -1f // Đánh dấu không chạm
-//                lastTouchY = -1f
-//            }
         }
         return true
     }
