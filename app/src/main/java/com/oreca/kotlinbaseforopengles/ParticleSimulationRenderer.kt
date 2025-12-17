@@ -17,8 +17,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
-
-// Kích thước dữ liệu 1 hạt (4 vec4s = 16 floats = 64 bytes)
 private const val FLOATS_PER_PARTICLE = 16
 private const val MAX_TOUCH_POINTS = 10
 private const val PARTICLE_SIZE_BYTES = FLOATS_PER_PARTICLE * 4 // 64 bytes
@@ -27,11 +25,8 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     // Configuration
     private var config = Config(
         colorList = mutableListOf(
-            // Deep Sky Blue (1E, 90, FF)
             Color(0x1E / 255.0f, 0x90 / 255.0f, 0xFF / 255.0f),
-            // Soft Cyan (4D, C3, D9)
             Color(0x4D / 255.0f, 0xC3 / 255.0f, 0xD9 / 255.0f),
-            // Azure/Bright Cyan (00, BF, FF)
             Color(0x00 / 255.0f, 0xBF / 255.0f, 0xFF / 255.0f)
         ),
         particleSize = 0.01f,
@@ -71,42 +66,10 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
 
     // --- Hằng số Vật lý (Dùng cho Compute Shader) ---
-    private val friction = 0.99f
-    private val killRadius = config.particleSize * 1.5f
+    private val friction = 0.75f
+    private val killRadius = config.particleSize * 1f
     private val dampingFactor = 15.0f
     private val mass = 0.5f
-
-    fun loadTexture(context: Context, resourceId: Int): Int {
-        val textureHandle = IntArray(1)
-        GLES32.glGenTextures(1, textureHandle, 0)
-
-        if (textureHandle[0] != 0) {
-            // Load ảnh thành Bitmap
-            val options = BitmapFactory.Options().apply { inScaled = false }
-            val bitmap = BitmapFactory.decodeResource(context.resources, resourceId, options)
-
-            // Bind texture
-            GLES32.glBindTexture(GLES32.GL_TEXTURE_2D, textureHandle[0])
-
-            // Thiết lập tham số lọc
-            GLES32.glTexParameteri(
-                GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR
-            )
-            GLES32.glTexParameteri(
-                GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MAG_FILTER, GLES32.GL_LINEAR
-            )
-
-            // Nạp bitmap vào GPU
-            GLUtils.texImage2D(GLES32.GL_TEXTURE_2D, 0, bitmap, 0)
-
-            // Giải phóng bitmap sau khi load
-            bitmap.recycle()
-        } else {
-            throw RuntimeException("Không tạo được texture.")
-        }
-
-        return textureHandle[0]
-    }
 
     // Pointers for touch input
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -212,7 +175,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     
                     // Kéo dài Tỷ lệ thuận với Tốc độ
                     // ⭐ SỬA: Tăng hệ số để hiệu ứng elongation rõ rệt ⭐
-                    stretchFactor = 1.0 + speed * 1.0; 
+                    stretchFactor = 1.0; // + speed * 1.0
                 } 
 
                 // Trục dài là trục X (theo hướng vận tốc), trục ngắn là trục Y (vuông góc)
@@ -252,7 +215,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 float MAX_SPEED = 0.2; 
                 
                 // Hệ số phát sáng Tăng cường (Multiplier) theo Tốc độ. Max 2.0
-                float speedMultiplier = clamp(vSpeed / MAX_SPEED, 0.0, 2.0); 
+                float speedMultiplier = clamp(vSpeed / MAX_SPEED, 0.0, 3.0); 
                 
                 // Base glow từ life
                 float baseGlow = vLife * 0.5 + 0.5; 
@@ -703,7 +666,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uNumParticles"), config.maxParticles.toFloat()) // SỬA
 
         // Các Uniforms vật lý
-        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uAttractionForce"), config.attractionForce * 10.0f) // SỬA
+        GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uAttractionForce"), config.attractionForce * 2.0f) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uKillRadius"), killRadius) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uDampingFactor"), dampingFactor) // SỬA
         GLES32.glUniform1f(GLES32.glGetUniformLocation(program, "uFriction"), friction) // SỬA
@@ -831,6 +794,56 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         var color: Color = Color(0f, 0f, 0f)
     )
 
+    private fun calcDeltaTime(): Float {
+        val now = System.currentTimeMillis()
+        var dt = (now - lastUpdateTime) / 1000f
+        dt = min(dt, 0.016666f)
+        lastUpdateTime = now
+        return dt
+    }
+    private fun generateColor(): Color {
+        if (config.colorList.isNotEmpty()) {
+            val index = Random.nextInt(config.colorList.size)
+            val selectedColor = config.colorList[index]
+            return Color(
+                selectedColor.r * 0.15f,
+                selectedColor.g * 0.15f,
+                selectedColor.b * 0.15f
+            )
+        }
+        val hsv = HSVtoRGB(Random.nextFloat(), 1f, 1f)
+        return Color(hsv.r * 0.15f, hsv.g * 0.15f, hsv.b * 0.15f)
+    }
+
+    private fun HSVtoRGB(h: Float, s: Float, v: Float): Color {
+        val i = floor(h * 6f).toInt()
+        val f = h * 6f - i
+        val p = v * (1f - s)
+        val q = v * (1f - f * s)
+        val t = v * (1f - (1f - f) * s)
+        return when (i % 6) {
+            0 -> Color(v, t, p)
+            1 -> Color(q, v, p)
+            2 -> Color(p, v, t)
+            3 -> Color(p, q, v)
+            4 -> Color(t, p, v)
+            5 -> Color(v, p, q)
+            else -> Color(0f, 0f, 0f)
+        }
+    }
+    private fun getResolution(resolution: Int): Resolution {
+        var aspectRatio = width.toFloat() / height.toFloat()
+        if (aspectRatio < 1) aspectRatio = 1f / aspectRatio
+
+        val min = resolution
+        val max = (resolution * aspectRatio).toInt()
+
+        return if (width > height) {
+            Resolution(max, min)
+        } else {
+            Resolution(min, max)
+        }
+    }
     data class Resolution(val width: Int, val height: Int)
     private fun createDitheringTexture(): Int {
         val size = 128
@@ -873,65 +886,35 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
         return texture
     }
+    fun loadTexture(context: Context, resourceId: Int): Int {
+        val textureHandle = IntArray(1)
+        GLES32.glGenTextures(1, textureHandle, 0)
 
-    private fun calcDeltaTime(): Float {
-        val now = System.currentTimeMillis()
-        var dt = (now - lastUpdateTime) / 1000f
-        dt = min(dt, 0.016666f)
-        lastUpdateTime = now
-        return dt
-    }
-    private fun generateColor(): Color {
-        // 1. Kiểm tra xem danh sách có màu nào không
-        if (config.colorList.isNotEmpty()) {
-            // 2. Chọn ngẫu nhiên một màu từ colorList
-            val index = Random.nextInt(config.colorList.size)
-            val selectedColor = config.colorList[index]
+        if (textureHandle[0] != 0) {
+            // Load ảnh thành Bitmap
+            val options = BitmapFactory.Options().apply { inScaled = false }
+            val bitmap = BitmapFactory.decodeResource(context.resources, resourceId, options)
 
-            // 3. Trả về một bản sao của màu đó (vì chúng ta sửa đổi cường độ sau này)
-            // Lưu ý: Chúng ta cần nhân 0.15f sau khi chọn màu
-            return Color(
-                selectedColor.r * 0.15f,
-                selectedColor.g * 0.15f,
-                selectedColor.b * 0.15f
+            // Bind texture
+            GLES32.glBindTexture(GLES32.GL_TEXTURE_2D, textureHandle[0])
+
+            // Thiết lập tham số lọc
+            GLES32.glTexParameteri(
+                GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MIN_FILTER, GLES32.GL_LINEAR
             )
-        }
+            GLES32.glTexParameteri(
+                GLES32.GL_TEXTURE_2D, GLES32.GL_TEXTURE_MAG_FILTER, GLES32.GL_LINEAR
+            )
 
-        // 4. Fallback (Nếu danh sách rỗng, sử dụng logic HSV cũ hoặc trả về màu đen)
-        // Tôi đề xuất sử dụng logic HSV cũ để tránh lỗi nếu danh sách bị xóa.
-        val hsv = HSVtoRGB(Random.nextFloat(), 1f, 1f)
-        return Color(hsv.r * 0.15f, hsv.g * 0.15f, hsv.b * 0.15f)
-    }
+            // Nạp bitmap vào GPU
+            GLUtils.texImage2D(GLES32.GL_TEXTURE_2D, 0, bitmap, 0)
 
-    private fun HSVtoRGB(h: Float, s: Float, v: Float): Color {
-        val i = floor(h * 6f).toInt()
-        val f = h * 6f - i
-        val p = v * (1f - s)
-        val q = v * (1f - f * s)
-        val t = v * (1f - (1f - f) * s)
-
-        return when (i % 6) {
-            0 -> Color(v, t, p)
-            1 -> Color(q, v, p)
-            2 -> Color(p, v, t)
-            3 -> Color(p, q, v)
-            4 -> Color(t, p, v)
-            5 -> Color(v, p, q)
-            else -> Color(0f, 0f, 0f)
-        }
-    }
-
-    private fun getResolution(resolution: Int): Resolution {
-        var aspectRatio = width.toFloat() / height.toFloat()
-        if (aspectRatio < 1) aspectRatio = 1f / aspectRatio
-
-        val min = resolution
-        val max = (resolution * aspectRatio).toInt()
-
-        return if (width > height) {
-            Resolution(max, min)
+            // Giải phóng bitmap sau khi load
+            bitmap.recycle()
         } else {
-            Resolution(min, max)
+            throw RuntimeException("Không tạo được texture.")
         }
+
+        return textureHandle[0]
     }
 }
