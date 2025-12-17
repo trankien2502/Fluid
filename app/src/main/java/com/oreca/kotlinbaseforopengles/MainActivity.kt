@@ -41,15 +41,17 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (rendererSet) {
-            binding.myGLSurfaceView.onResume()
+
         }
+        binding.myGLSurfaceView.onResume()
     }
 
     override fun onPause() {
         super.onPause()
         if (rendererSet) {
-            binding.myGLSurfaceView.onPause()
+
         }
+        binding.myGLSurfaceView.onPause()
     }
 
     override fun onDestroy() {
