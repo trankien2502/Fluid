@@ -32,17 +32,18 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             Color(0x4D / 255.0f, 0xC3 / 255.0f, 0xD9 / 255.0f),
             Color(0x00 / 255.0f, 0xBF / 255.0f, 0xFF / 255.0f)
         ),
-        particleSize = 0.015f,
+        particleSize = 0.01f,
         maxParticles = 1800,
-        attractionForce = 1.2f,
-        maxLifeTime = 8f,
-        lifeTime = 8f
+        attractionForce = 1.5f,
+        maxLifeTime = 6f,
+        lifeTime = 6f
     )
 
     // --- GPU States (Compute & Rendering) ---
     private var computeProgramWrapper: ComputeProgram? = null
-    private var particlesProgram: ShaderProgram? = null // Shader để vẽ hạt
-    private var computeProgram: Int = 0 // NEW: Program cho Compute Shader
+    private var particlesProgram: ShaderProgram? = null
+    private var touchGlowProgram: ShaderProgram? = null
+    private var computeProgram: Int = 0
     private val ssbo = IntArray(2) // NEW: SSBOs cho Ping-Pong
     private var currentReadSSBO = 0 // NEW: Index của buffer đọc hiện tại
     private var maxParticleDataSize = 0 // Kích thước dữ liệu tối đa
@@ -71,7 +72,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
     // --- Hằng số Vật lý (Dùng cho Compute Shader) ---
     private val friction = 0.9995f
     private val killRadius = config.particleSize * 2.0f
-    private val dampingFactor = 20.0f
+    private val dampingFactor = 15.0f
     private val mass = 0.5f
 
     // Pointers for touch input
@@ -98,15 +99,14 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         totalTime += dt
 
         // 1. TÍNH TOÁN VẬT LÝ TRÊN GPU (Compute Shader)
-        // Logic updateParticles cũ đã được thay thế bằng dispatch này
         dispatchComputeShader(dt)
 
-        // 2. RENDERING (Chỉ vẽ Hạt)
+        // 2. RENDERING
         GLES32.glBindFramebuffer(GLES32.GL_FRAMEBUFFER, 0)
         GLES32.glViewport(0, 0, width, height)
-        GLES32.glClearColor(0f, 0f, 0f, 1f) // Nền đen
+        GLES32.glClearColor(0f, 0f, 0f, 1f)
         GLES32.glClear(GLES32.GL_COLOR_BUFFER_BIT)
-
+        renderTouchGlows()
         // Buffer vừa được ghi (currentReadSSBO sau khi lật) sẽ được dùng để vẽ
         renderParticles(ssbo[currentReadSSBO])
     }
@@ -152,7 +152,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
     // --- KHỞI TẠO SHADERS ---
     private fun initShaders() {
-        // --- VERTEX SHADER cho Hạt (Đã chỉnh sửa) ---
+        // --- VERTEX SHADER cho Hạt ---
         val particleVertexShader = """
             #version 320 es
             precision highp float;
@@ -165,46 +165,55 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             layout(location = 5) in float aStretch; 
             layout(location = 6) in vec2 aVelocity; 
             layout(location = 7) in float aSize;
+            layout(location = 11) in float aAppearDuration;
             
             uniform float aspectRatio;
                                                         
             out float vLife;
             out vec3 vColor;
             out float vSpeed; 
+            out float vSpeedAlpha;
             
             void main() {
-                vLife = aLife;
+            
+                float age = aLife;
+                float duration = aAppearDuration; // slot3.w
+                float appearFactor = clamp(age / duration, 0.0, 1.0);
+                // Dùng smoothstep để hiệu ứng nở ra trông tự nhiên, "mềm" hơn
+                float smoothAppear = smoothstep(0.0, 1.0, appearFactor);
+            
+                vLife = smoothAppear;
                 vColor = aColor;
-                
                 vec2 center = aPosition; 
-                
-                // ⭐ Tính toán Hướng & Kéo dài dựa trên VẬN TỐC ⭐                                           
-                float speed = length(aVelocity);
-                vSpeed = speed; // Gán tốc độ
                 float rotation = aRotation; 
                 float stretchFactor = 1.0;
                 
+                // 1. TÍNH TOÁN MOTION BLUR (STRETCH)
+                float speed = length(aVelocity);
+                // Hệ số kéo giãn: Tốc độ càng cao, hạt càng dài. 
+                // 1.0 là mặc định, speed * 10.0 là độ dài thêm vào.
+                float stretch = 1.0 + speed * 10.0; 
+                
+                // Giới hạn độ dài tối đa để không bị vệt quá dài che hết màn hình
+                stretch = min(stretch, 15.0);
+                
                 if(speed > 0.0001) {
                     vec2 normalizedVelocity = normalize(aVelocity);
-                    
-                    // Tính góc xoay (từ trục X dương, chuyển sang Độ)
                     rotation = degrees(atan(normalizedVelocity.y, normalizedVelocity.x));
-                    
-                    // Kéo dài Tỷ lệ thuận với Tốc độ
-          
-                    stretchFactor = 1.0; // + speed * 1.0
                 } 
-
+                
+                // 3. ÁP DỤNG SCALE (Kích thước nở dần khi xuất hiện)
+                float dynamicSize = aSize * smoothAppear;
+                
                 // Trục dài là trục X (theo hướng vận tốc), trục ngắn là trục Y (vuông góc)
                 vec2 particleDirection = vec2(cos(radians(rotation)), sin(radians(rotation)));
                 vec2 particlePerpendicular = vec2(-particleDirection.y, particleDirection.x); 
                 
                 // 1. Áp dụng Kéo dài (Stretch) và Kích thước (Size)
-                // stretchFactor cho chiều dài, aStretch (mặc định 1.0) cho chiều rộng
-                vec2 localOffset = (particleDirection * aVertex.x * stretchFactor * aSize + 
-                                    particlePerpendicular * aVertex.y * aSize) * 0.5;
+                vec2 localOffset = (particleDirection * aVertex.x * stretch * dynamicSize + 
+                                    particlePerpendicular * aVertex.y * dynamicSize) * 0.5;
                 
-                // Không cần Xoay thêm
+                // Khi bị hút thì ngừng xoay
                 vec2 rotatedOffset = localOffset; 
 
                 // 3. Điều chỉnh Aspect Ratio
@@ -212,6 +221,8 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 
                 vec2 finalPos = center + rotatedOffset;
                 
+                // Truyền tốc độ sang Fragment để xử lý độ trong suốt nếu cần
+                vSpeedAlpha = clamp(speed * 10.0, 0.5, 1.0);
                 // Chuyển từ [0, 1] sang [-1, 1]
                 gl_Position = vec4(finalPos * 2.0 - 1.0, 0.0, 1.0);
             }
@@ -224,6 +235,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             
             in float vLife;
             in vec3 vColor;
+            in float vSpeedAlpha;
             in float vSpeed; // ⭐ MỚI: Nhận tốc độ
             out vec4 fragColor;
             
@@ -243,9 +255,11 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 
                 // Màu cuối cùng: vColor * baseGlow * (1 + speedMultiplier)
                 vec3 finalColor = vColor;// * baseGlow * (1.0 + speedMultiplier * 0.5);
-
-                // Sử dụng màu cố định và áp dụng hiệu ứng glow/life/speed
-                fragColor = vec4(finalColor, finalAlpha);
+                
+                // Độ trong suốt giảm nhẹ khi bay cực nhanh để trông giống vệt mờ (blur)
+                float alpha = vSpeedAlpha; 
+        
+                fragColor = vec4(vColor, alpha);
             }
         """.trimIndent()
 
@@ -253,7 +267,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         val computeShaderCode = """
             #version 320 es
             layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
-            
+            const float APPEAR_DURATION = 0.8;
             // Cấu trúc Particle (16 floats = 4 vec4s)
             struct Particle {
                 vec4 slot0; // .xy: position, .zw: velocity (2D)
@@ -270,23 +284,18 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 Particle particlesOut[];
             };
             
-            // ⭐ UNIFORMS ĐA CHẠM MỚI ⭐
             uniform int uActiveTouchCount;
             // vec3: .xy = position, .z = active (mặc định 1.0f khi truyền)
             uniform vec3 uTouchPoints[10];
             uniform float uTimeStep;
-            // ⭐ BỎ: uniform vec2 uTouchPos; ⭐
             uniform float uNumParticles;
             uniform float uAttractionForce;
             uniform float uKillRadius;
             uniform float uDampingFactor;
             uniform float uFriction;
             uniform float uMass;
-            // ⭐ MỚI: Uniform cho Biên Kill ⭐
             uniform float uKillMargin;
             
-            
-            // ⭐ MỚI: Hàm băm (hash) Pseudo-Random 2D tốt hơn ⭐
             float hash(float n) {
                 return fract(sin(n) * 43758.5453123);
             }
@@ -296,10 +305,12 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 return vec2(hash(n), hash(n + 1.0)); 
             }
             // ⭐ KHAI BÁO HẰNG SỐ DELAY JITTER ⭐
-            // Độ trễ tối đa (ví dụ: 0.5 giây)
+            const float MAX_DRIFT_SPEED = 0.08;
+             // Độ trễ tối đa (ví dụ: 0.5 giây)
             const float MAX_RESPAWN_DELAY = 0.5;
             void respawnParticle(inout Particle p) {
                 float idx = float(gl_GlobalInvocationID.x);
+                
                 vec2 newPos = hash2D(idx);
                 
                 // ⭐ TÍNH TOÁN DELAY JITTER ⭐
@@ -308,7 +319,21 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 
                 p.slot0.xy = newPos;
                 p.slot0.zw = vec2(0.0); // Vận tốc 0
-                p.slot2.x = 1.0; // Life = 1
+                p.slot2.x = 0.0; 
+                
+                // ⭐ TÍNH TOÁN DURATION DỰA TRÊN KHOẢNG CÁCH ⭐
+                float minSourceDist = 1.0; // Mặc định là xa nếu không có điểm chạm
+                if (uActiveTouchCount > 0) {
+                    for (int i = 0; i < uActiveTouchCount; ++i) {
+                        float d = distance(newPos, uTouchPoints[i].xy);
+                        minSourceDist = min(minSourceDist, d);
+                    }
+                }
+                // Công thức: Gần (dist=0) -> 0.1s | Xa (dist=1) -> 1.2s
+                float dynamicDuration = 0.0 + minSourceDist * 0.1;
+                p.slot3.w = dynamicDuration; // Lưu duration vào slot trống để dùng sau
+    
+                
                 // Reset CurrentLifeTime = MaxLifeTime + Respawn Delay
                 p.slot2.w = p.slot2.z + respawnDelay; 
                 p.slot3.x = hash(idx + 10.0) * 360.0; // Rotation ngẫu nhiên
@@ -329,10 +354,17 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 float life = pIn.slot2.x;
                 float maxLifeTime = pIn.slot2.z;
                 float currentLifeTime = pIn.slot2.w;
+                float appearDuration = pIn.slot3.w; // Lấy duration riêng của hạt này
+                float age = pIn.slot2.x; // Lấy age hiện tại
                 
                  // 1. Cập nhật Life Time và Life Normalized
                 currentLifeTime -= uTimeStep;
                 float normalizedLife = currentLifeTime / maxLifeTime;
+                
+                // 1. TÍCH LŨY AGE VÀ CẬP NHẬT LIFE TIME
+                age += uTimeStep; // Tăng dần theo thời gian thực
+                
+                float appearFactor = clamp(age / appearDuration, 0.0, 1.0);
                 
                 // Hard Kill dựa trên thời gian (và logic hồi sinh)
                 if (currentLifeTime <= 0.0) {
@@ -354,37 +386,60 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 bool isNearAnyTouch = false;
                 
                 // ⭐ BỔ SUNG: KHAI BÁO LỰC TRÔI DẠT ⭐
-               vec2 driftForce = vec2(0.0);
-        
+                vec2 driftForce = vec2(0.0);
+                if (uActiveTouchCount > 0 && age >= appearDuration) { // Đã hiện ra xong hoàn toàn
                 // ⭐ Vòng lặp qua các điểm chạm hoạt động ⭐
-                for (int i = 0; i < uActiveTouchCount; ++i) {
-                    vec2 touchPos = uTouchPoints[i].xy;
-                    // vec2 touchActive = uTouchPoints[i].zw; // Không cần kiểm tra .z nếu chỉ truyền active points
-        
-                    vec2 dir = touchPos - pos;
-                    float distSq = dot(dir, dir);
-                    float dist = sqrt(distSq);
-        
-                    // HARD KILL DỰA TRÊN KHOẢNG CÁCH
-                    if (dist < killRadius) {
-                        // Reset/Respawn
-                        pOut.slot0.xy = vec2(fract(sin(float(index) * 123.456) * 43758.5453), fract(sin(float(index) * 789.012) * 54321.1234));
-                        pOut.slot0.zw = vec2(0.0);
-                        pOut.slot2.x = 1.0;
-                        pOut.slot2.w = maxLifeTime;
-                        particlesOut[index] = pOut;
-                        return;
-                    }
-        
-                    // Tính toán Lực Hút/Đẩy (nếu ở ngoài killRadius)
-                    if (dist > killRadius) {
-                        isNearAnyTouch = true;
-                        float clampedDistSq = max(distSq, MIN_DIST_SQ);
+                    for (int i = 0; i < uActiveTouchCount; ++i) {
+                        vec2 touchPos = uTouchPoints[i].xy;
+                        // vec2 touchActive = uTouchPoints[i].zw; // Không cần kiểm tra .z nếu chỉ truyền active points
+            
+                        vec2 dir = touchPos - pos;
+                        float distSq = dot(dir, dir);
+                        float dist = sqrt(distSq);
                         
-                        // Lực hút Tăng cường (F=k/r^2)
-                        float attractionAccelerationMagnitude = uAttractionForce * uTimeStep / clampedDistSq;
-                        force += normalize(dir) * attractionAccelerationMagnitude;
+                        // Hệ số làm mềm (Softening Factor)
+                        // Giá trị càng lớn, lực ở gần càng yếu đi và đồng đều hơn
+                        float softening = 0.01;
+            
+                        // HARD KILL DỰA TRÊN KHOẢNG CÁCH
+                        // 1. Nới rộng bán kính tiêu diệt một chút (ví dụ 1.2x) để bù đắp sai số vận tốc
+                        float effectiveKillRadius = uKillRadius * 1.2;
+                        
+                        // 2. LOGIC TIÊU DIỆT : 
+                        // Nếu hạt cực gần tâm HOẶC vận tốc đang hướng ra xa tâm khi ở rất gần (đã lỡ bay quá)
+                        bool isOvershot = (dist < effectiveKillRadius);
+                        
+                        // Nếu tích vô hướng của vận tốc và hướng tới tâm là âm, nghĩa là hạt đang bay rời xa tâm
+                        if (dist < effectiveKillRadius * 2.0) {
+                            if (dot(vel, dir) < 0.0 && length(vel) > 0.1) { 
+                                isOvershot = true; // Hạt đã bay quá tâm, tiêu diệt ngay
+                            }
+                        }
+                        
+                        if (isOvershot) {
+                            respawnParticle(pOut);
+                            particlesOut[index] = pOut;
+                            return;
+                        }
+            
+                        // Tính toán Lực Hút/Đẩy (nếu ở ngoài killRadius)
+                        if (dist > killRadius) {
+                            isNearAnyTouch = true;
+                            float clampedDistSq = max(distSq, MIN_DIST_SQ);
+                            
+                            // Lực hút Tăng cường (F=k/(r^2 + epsilon))
+                            float attractionAccelerationMagnitude = uAttractionForce * uTimeStep / (clampedDistSq + softening);
+                            
+                            // (Tùy chọn) Thêm một chút lực tuyến tính để "kéo" các hạt ở cực xa
+                             float constantPush = 0.1;
+                             attractionAccelerationMagnitude += constantPush * uTimeStep;
+                            
+                            force += normalize(dir) * attractionAccelerationMagnitude;
+                        }
                     }
+                } else {
+                    // Trong lúc đang xuất hiện: hạt trôi dạt nhẹ nhàng, không bị hút
+                    force = driftForce; 
                 }
                 
                 // Lực Cản/Ma sát (Áp dụng nếu đang tương tác hoặc không)
@@ -397,7 +452,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     // 3a. Tính toán Lực nhiễu động (Noise)
                     // Lực nhiễu động dựa trên vị trí (pos) và chỉ số hạt (index) để đảm bảo hướng đi thay đổi
                     // Điều chỉnh hệ số 10.0 để kiểm soát cường độ nhiễu động.
-                    float noiseFactor = 0.5; 
+                    float noiseFactor = 0.4; 
 
                     // Sử dụng một hàm băm dựa trên vị trí và index để tạo hướng ngẫu nhiên
                     float angleSeed = pos.x * 123.45 + pos.y * 789.01 + float(index);
@@ -414,7 +469,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                     // KHÔNG CHẠM: Áp dụng Ma sát trôi dạt
                     vel *= uFriction; 
                     // ⭐ BỔ SUNG: Giới hạn tốc độ tối đa (rất quan trọng cho hiệu ứng trôi dạt) ⭐
-                    float MAX_DRIFT_SPEED = 0.08; // Điều chỉnh giá trị này
+                    // Điều chỉnh giá trị này
                     if (length(vel) > MAX_DRIFT_SPEED) {
                          vel = normalize(vel) * MAX_DRIFT_SPEED;
                     }
@@ -446,16 +501,70 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
                 // Ghi kết quả vào Output Buffer
                 pOut.slot0.xy = pos;
                 pOut.slot0.zw = vel;
-                pOut.slot2.x = life;
+                pOut.slot2.x = age;
                 pOut.slot2.w = currentLifeTime;
                 pOut.slot3.x = rotation;
-                
+                pOut.slot3.w = appearDuration;
                 particlesOut[index] = pOut;
+            }
+        """.trimIndent()
+        val touchGlowVertexShader = """
+            #version 320 es
+            layout(location = 0) in vec2 aVertex; // [-1, 1]
+            layout(location = 1) in vec2 aCenter; // Vị trí điểm chạm [0, 1]
+            
+            uniform float aspectRatio;
+            uniform float glowSize; // Kích thước quầng sáng
+            
+            out vec2 vTexCoord;
+        
+            void main() {
+                vTexCoord = aVertex; // Tọa độ từ -1 đến 1 để tính gradient hình tròn
+                vec2 offset = aVertex * glowSize;
+                offset.x /= aspectRatio; // Giữ quầng sáng luôn tròn
+                
+                vec2 finalPos = aCenter + offset;
+                gl_Position = vec4(finalPos * 2.0 - 1.0, 0.0, 1.0);
+            }
+        """.trimIndent()
+
+        // --- TOUCH GLOW FRAGMENT SHADER (Trung tâm nhỏ, rực rỡ) ---
+        val touchGlowFragmentShader = """
+            #version 320 es
+            precision mediump float;
+            
+            in vec2 vTexCoord;
+            uniform vec3 glowColor;
+            out vec4 fragColor;
+        
+            void main() {
+                float dist = length(vTexCoord);
+                
+                // 1. Lớp Core: Rất nhỏ và cực gắt
+                // Hệ số 20.0 khiến vùng trung tâm thu nhỏ lại
+                float core = exp(-dist * 60.0) * 3.0; 
+                
+                // 2. Lớp Glow: Tỏa rộng ra xung quanh
+                float halo = pow(max(0.0, 1.0 - dist), 3.0) * 1.5;
+                
+                // Tổng hợp cường độ
+                float intensity = core + halo;
+                
+                // 3. Tính toán Alpha
+                // Để rìa không bị cắt đột ngột, ta dùng smoothstep
+                float edgeMask = 1.0 - smoothstep(0.6, 1.0, dist);
+                float finalAlpha = clamp(intensity * 0.6, 0.0, 1.0) * edgeMask;
+        
+                // Thêm một hệ số nhân tổng thể (Boost)
+                float boost = 1.2;
+                
+                // Màu sắc thuần khiết, rực rỡ
+                fragColor = vec4(glowColor * intensity * boost, finalAlpha);
             }
         """.trimIndent()
         // Khởi tạo program
         particlesProgram = ShaderProgram(particleVertexShader, particleFragmentShader)
-
+        touchGlowProgram = ShaderProgram(touchGlowVertexShader, touchGlowFragmentShader)
         // ⭐ KHỞI TẠO COMPUTE PROGRAM ⭐
         computeProgramWrapper = ComputeProgram(computeShaderCode)
         computeProgram = computeProgramWrapper?.program ?: 0
@@ -531,8 +640,41 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
         pointer.deltaY = pointer.texcoordY - pointer.prevTexcoordY
         pointer.moved = pointer.deltaX != 0f || pointer.deltaY != 0f
     }
-// --- KHỞI TẠO VÀ DISPATCH SSBO (Đã thay thế logic cũ) ---
 
+    private fun renderTouchGlows() {
+        val activePointers: List<Pointer>
+        synchronized(pointers) {
+            activePointers = pointers.take(MAX_TOUCH_POINTS)
+        }
+        if (activePointers.isEmpty()) return
+
+
+        touchGlowProgram?.use() // Program sử dụng 2 shader ở trên
+
+        // Bật chế độ cộng dồn màu (Additive Blending) để quầng sáng lung linh
+        GLES32.glEnable(GLES32.GL_BLEND)
+        GLES32.glBlendFunc(GLES32.GL_ONE, GLES32.GL_ONE)
+
+        GLES32.glBindVertexArray(quadVAO) // Dùng chung VAO của hình vuông cơ sở
+        touchGlowProgram?.setUniform("glowSize", 0.6f) // Độ rộng quầng sáng (20% màn hình)
+        touchGlowProgram?.setUniform("aspectRatio", width.toFloat() / height.toFloat())
+        touchGlowProgram?.setUniform(
+            "glowColor",
+            0.2f,
+            0.5f,
+            1.0f
+        ) // Màu xanh Cyan (hoặc tùy chỉnh)
+
+        for (p in activePointers) {
+            GLES32.glVertexAttrib2f(1, p.texcoordX, p.texcoordY)
+            GLES32.glDrawArrays(GLES32.GL_TRIANGLES, 0, 6)
+        }
+
+
+        GLES32.glDisable(GLES32.GL_BLEND)
+    }
+
+    // --- KHỞI TẠO VÀ DISPATCH SSBO (Đã thay thế logic cũ) ---
     private fun initParticleBuffers() {
         maxParticleDataSize = config.maxParticles * PARTICLE_SIZE_BYTES
 
@@ -575,7 +717,8 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
 
             // ⭐ MỚI: Randomize CurrentLifeTime ban đầu ⭐
             // Giúp phân tán thời điểm hồi sinh ngay từ khung hình đầu tiên.
-            val initialLifeTime = config.maxLifeTime/2.0f + Random.nextFloat() * config.maxLifeTime/2.0f
+            val initialLifeTime =
+                config.maxLifeTime / 2.0f + Random.nextFloat() * config.maxLifeTime / 2.0f
             initialData.put(initialLifeTime) // 11: currentLifeTime
 
             // 12-15: Rotation (float), RotationSpeed (float), Stretch (float), Padding (float) => slot3
