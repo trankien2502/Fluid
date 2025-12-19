@@ -31,7 +31,7 @@ class ParticleSimulationRenderer(private val context: Context) : GLSurfaceView.R
             Color(0.3f, 0.8f, 0.2f),   // Xanh lá cây tươi
             Color(1.0f, 1.0f, 0.0f)    // Vàng
         ),
-        particleSize = 0.0025f,
+        particleSize = 0.003f,
         maxParticles = 2400,
         attractionForce = 1.0f,
         maxLifeTime = 4f,
