@@ -14,6 +14,7 @@ class ParticleSimulationView @JvmOverloads constructor(
 
     init {
         setEGLContextClientVersion(3)
+        preserveEGLContextOnPause = true
         renderer = ParticleSimulationRenderer(context)
         setRenderer(renderer)
 
